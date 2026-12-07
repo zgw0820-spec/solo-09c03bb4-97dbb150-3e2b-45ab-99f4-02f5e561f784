@@ -1,0 +1,73 @@
+name: gsb-volume-attachment-triage
+
+# 巡检日志 Pod 换节点后卡在挂载：旧 VolumeAttachment 安全清理排查台
+#
+#   web      : FastAPI 排查网页（操作员界面 + 核查/清理编排 + 安全判定）
+#   k8s-sim  : 本地 Kubernetes API 模拟端（Pod/Node/PV/PVC/VolumeAttachment
+#              + 挂载申请队列 + attach 控制器调和循环）
+#   csi-sim  : CSI 存储模拟端（卷 attachment 状态机 + 超时/错误故障注入）
+#
+# 启动：docker compose up --build
+# 网页：http://localhost:8000
+
+services:
+  csi-sim:
+    build: .
+    command: ["python", "-m", "sim.csi_sim"]
+    environment:
+      CSI_PORT: "8081"
+    ports:
+      - "127.0.0.1:8081:8081"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8081/healthz', timeout=3).status == 200 else 1)"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 3s
+    restart: unless-stopped
+
+  k8s-sim:
+    build: .
+    command: ["python", "-m", "sim.k8s_sim"]
+    environment:
+      K8S_PORT: "8080"
+      CSI_SIM_URL: "http://csi-sim:8081"
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      csi-sim:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).status == 200 else 1)"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 3s
+    restart: unless-stopped
+
+  web:
+    build: .
+    command: ["python", "-m", "app.main"]
+    environment:
+      WEB_PORT: "8000"
+      K8S_SIM_URL: "http://k8s-sim:8080"
+      CSI_SIM_URL: "http://csi-sim:8081"
+      # 核查时存储查询超时（秒），短于 CSI 超时故障的挂起时长
+      CSI_QUERY_TIMEOUT: "2.5"
+      # 核查并发复核窗口（秒），竞态样例在窗口内注入重挂
+      INSPECT_WINDOW_S: "1.8"
+      RACE_DELAY_S: "0.9"
+    ports:
+      - "8000:8000"
+    depends_on:
+      k8s-sim:
+        condition: service_healthy
+      csi-sim:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).status == 200 else 1)"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+    restart: unless-stopped

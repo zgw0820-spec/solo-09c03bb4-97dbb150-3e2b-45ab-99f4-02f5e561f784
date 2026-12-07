@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>巡检日志卷挂载排查台 · VolumeAttachment 安全清理</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">VA</div>
+      <div class="brand-text">
+        <h1>巡检日志 Pod 卷挂载排查台</h1>
+        <p class="subtitle">FastAPI 排查网页 · Docker Compose 启动 Web + 本地 Kubernetes 模拟端 + CSI 存储模拟端</p>
+      </div>
+    </div>
+    <div class="health" id="health-badges" aria-live="polite">
+      <span class="health-item" data-svc="web">Web</span>
+      <span class="health-item" data-svc="k8s">k8s-sim</span>
+      <span class="health-item" data-svc="csi">csi-sim</span>
+    </div>
+  </header>
+
+  <section class="scenario-bar card" aria-label="演示样例">
+    <div class="scenario-bar-title">
+      <span class="eyebrow">DEMO SCENARIOS</span>
+      <strong>一键装载样例</strong>
+    </div>
+    <div class="scenario-buttons" id="scenario-buttons"></div>
+    <button class="btn btn-ghost" id="btn-reset" type="button" title="重新装载当前样例">↻ 重置当前样例</button>
+  </section>
+
+  <main class="layout">
+    <div class="col-main">
+      <section class="card" id="pod-card">
+        <div class="card-head">
+          <h2>① Pod 重试挂载结果</h2>
+          <span id="pod-badge" class="badge badge-neutral">加载中…</span>
+        </div>
+        <div id="pod-body" class="pod-body"></div>
+        <div class="events-block">
+          <h3>Kubernetes 事件流</h3>
+          <ul class="event-list" id="event-list"></ul>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>② VolumeAttachment 旧记录</h2>
+          <span class="hint">点击行选择要核查的记录；默认选中换节点前的旧记录</span>
+        </div>
+        <div class="table-wrap" id="va-table-wrap"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>③ 挂载申请（核查期间仍可提交）</h2>
+          <span class="hint">状态区分「等待中」与「已开始挂载」</span>
+        </div>
+        <form id="mount-form" class="mount-form">
+          <label class="field">目标节点
+            <select id="mount-node" name="node_name">
+              <option value="node-new-zone-b">node-new-zone-b（Pod 当前所在新节点）</option>
+              <option value="node-old-zone-a">node-old-zone-a（换节点前的旧节点）</option>
+            </select>
+          </label>
+          <label class="field field-grow">事由 / 来源说明
+            <input id="mount-reason" name="reason" maxlength="120" placeholder="例如：值班员手动重试挂载" />
+          </label>
+          <button class="btn btn-primary" type="submit">提交挂载申请</button>
+        </form>
+        <div id="mount-list" class="mount-list"></div>
+      </section>
+
+      <section class="card" id="inspection-card">
+        <div class="card-head">
+          <h2>④ 安全核查报告</h2>
+          <div class="head-actions">
+            <button class="btn btn-primary" id="btn-inspect" type="button" data-action="inspect">开始核查</button>
+          </div>
+        </div>
+        <div id="inspection-body">
+          <div class="empty">
+            尚未核查。点击「开始核查」将依次执行：<b>读取旧记录并捕获 UID</b> →
+            <b>CSI 存储端脱挂确认（2.5s 超时）</b> → <b>盘点同卷挂载</b> →
+            <b>并发复核窗口（1.8s，竞态在此注入）</b> → <b>终态复核与安全判定</b>。
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <aside class="col-side">
+      <section class="card">
+        <div class="card-head">
+          <h2>CSI 存储端实时状态</h2>
+          <span id="csi-badge" class="badge badge-neutral">…</span>
+        </div>
+        <div id="csi-body" class="csi-body"></div>
+        <form id="fault-form" class="fault-form">
+          <label class="field">故障注入（验证超时/错误拦截）
+            <select id="fault-mode" name="mode">
+              <option value="none">正常 none</option>
+              <option value="timeout">查询超时 timeout（挂起 6s）</option>
+              <option value="error">存储错误 error（HTTP 503）</option>
+            </select>
+          </label>
+          <div class="fault-actions">
+            <button class="btn" type="submit">应用故障模式</button>
+            <button class="btn btn-ghost" type="button" data-action="recreate-va">模拟记录 UID 变更</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2>清理前置条件 · 实时判定</h2>
+        <ul class="guard-list" id="guard-live"></ul>
+        <p class="rule-note">
+          仅当 <b class="ok-text">存储端确认卷已脱挂</b>、<b class="ok-text">没有正在进行的挂载</b>、
+          <b class="ok-text">记录 UID 未变化</b> 时才允许清理；点击清理时还会再做一次终态守卫，
+          任一条件失效即保留记录并要求重查。
+        </p>
+      </section>
+
+      <section class="card" id="guide-card">
+        <h2>演示脚本与预期</h2>
+        <div id="guide-body" class="guide-body"></div>
+      </section>
+
+      <section class="card">
+        <h2>本页操作审计</h2>
+        <ul id="audit-list" class="audit-list"></ul>
+      </section>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <footer class="footer">
+    <span>
+      调用链：浏览器 → <code>web :8000</code>（FastAPI 编排/安全判定）→
+      <code>k8s-sim :8080</code>（K8s API + 调和器）/ <code>csi-sim :8081</code>（CSI 状态机）。
+      启动：<code>docker compose up --build</code>，打开 <code>http://localhost:8000</code>。
+    </span>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

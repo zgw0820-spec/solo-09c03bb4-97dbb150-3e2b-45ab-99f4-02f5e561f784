@@ -1,0 +1,10 @@
+{
+  "name": "gsb-va-triage-ui-smoke",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Optional jsdom click-through smoke for app/static/app.js (scripts/ui_smoke.mjs)",
+  "type": "module",
+  "devDependencies": {
+    "jsdom": "^24.1.3"
+  }
+}
